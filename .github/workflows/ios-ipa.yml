@@ -29,6 +29,19 @@ on:
   pull_request:
     paths: *ios_paths
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label'
+        required: true
+        type: choice
+        default: 'macos-15'
+        options:
+          - macos-15
+          - macos-26
+          - macos-15-intel
+          - macos-26-intel
+          - macos-latest
+          - xcode-27
 
 permissions:
   contents: read
@@ -51,7 +64,7 @@ env:
 jobs:
   build-ios:
     name: Build unsigned IPA
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -66,8 +79,7 @@ jobs:
           pod --version || true
 
       # 选最新的 Xcode，不硬编码版本号：镜像里同时装了 Xcode 16.x / 26.x，更新时路径会变。
-      # 用 macos-latest（当前为 Apple Silicon 池，容量大）。固定 macos-15-intel 标签时
-      # 本仓库账号排队 15 分钟拿不到机器（"not acquired by Runner"）。
+      # 默认尝试 macos-15；手动运行时可从受支持的 macOS 标签中切换，无需再修改工作流。
       # 需要 Xcode 16+ / 26.x（Xcode 15.4 的 SDK 缺 NWPath.isUltraConstrained 等 iOS 26 API，编译不过）。
       - name: Select newest stable Xcode
         run: |
@@ -172,7 +184,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           shasum -a 256 "${APP_NAME}_ios_unsigned.ipa" > "${APP_NAME}_ios_unsigned.ipa.sha256"
           cat "${APP_NAME}_ios_unsigned.ipa.sha256"
-          unzip -l "${APP_NAME}_ios_unsigned.ipa" | head -20
+          unzip -l "${APP_NAME}_ios_unsigned.ipa" | sed -n '1,20p'
 
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -1,0 +1,98 @@
+# FQApp iOS: unsigned, device arm64, manual build only.
+# No signing credentials or publishing integrations required.
+workflows:
+  fqapp-ios-unsigned:
+    name: FQApp iOS - unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      flutter: '3.47.9'
+      xcode: latest
+      cocoapods: default
+      vars:
+        RUST_VERSION: '1.99.1'
+        FRB_VERSION: '2.13.0'
+        APP_NAME: fqapp
+    scripts:
+      - name: Verify Apple and Flutter toolchains
+        script: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          flutter --version
+          pod --version
+          flutter config --no-enable-swift-package-manager
+      - name: Resolve locked Dart dependencies
+        script: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub
+      - name: Install pinned Rust toolchain and build arm64 static library
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          fi
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-apple-ios
+          export RUSTUP_TOOLCHAIN="$RUST_VERSION"
+          rustc --version
+          cargo --version
+          cargo install flutter_rust_bridge_codegen --version "$FRB_VERSION" --locked
+          bash ./scripts/build_rust_ios.sh
+      - name: Generate iOS app icon
+        script: |
+          set -euo pipefail
+          if [ -f assets/branding/app_icon_source.png ]; then
+            python3 -m venv /tmp/fqapp-icon-env
+            /tmp/fqapp-icon-env/bin/python -m pip install "Pillow>=9.1"
+            /tmp/fqapp-icon-env/bin/python scripts/generate_ios_app_icon.py
+          fi
+      - name: Prepare unsigned iOS build
+        script: |
+          set -euo pipefail
+          cp ios/Flutter/Signing.xcconfig.example ios/Flutter/Signing.xcconfig
+          cd ios
+          pod install --repo-update
+      - name: Patch generated Swift trailing commas
+        script: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re
+          roots = [pathlib.Path(os.environ.get('PUB_CACHE', str(pathlib.Path.home() / '.pub-cache'))), pathlib.Path('ios/Pods')]
+          total = 0
+          for root in roots:
+              if not root.is_dir():
+                  continue
+              for f in root.rglob('messages.g.swift'):
+                  src = f.read_text(encoding='utf-8')
+                  out = re.sub(r',(\s*)\)', r'\1)', src)
+                  if out != src:
+                      f.write_text(out, encoding='utf-8')
+                      total += 1
+          print(f'patched {total} file(s)')
+          PY
+      - name: Build iOS release without code signing
+        script: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign
+      - name: Package and verify unsigned IPA
+        script: |
+          set -euo pipefail
+          APP="build/ios/iphoneos/Runner.app"
+          test -d "$APP"
+          mkdir -p build/ios/pack/Payload build/ios/ipa
+          ditto "$APP" build/ios/pack/Payload/Runner.app
+          (
+            cd build/ios/pack
+            zip -qry "$CM_BUILD_DIR/build/ios/ipa/fqapp_ios_unsigned.ipa" Payload
+          )
+          cd "$CM_BUILD_DIR/build/ios/ipa"
+          shasum -a 256 fqapp_ios_unsigned.ipa > fqapp_ios_unsigned.ipa.sha256
+          unzip -tq fqapp_ios_unsigned.ipa
+          cat fqapp_ios_unsigned.ipa.sha256
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - build/ios/ipa/*.sha256
+      - /tmp/xcodebuild_logs/*.log

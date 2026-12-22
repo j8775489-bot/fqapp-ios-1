@@ -1,17 +1,16 @@
 # FQApp iOS: unsigned, device arm64, manual build only.
 # No signing credentials or publishing integrations required.
 workflows:
-  fqapp-ios-unsigned:
-    name: FQApp iOS - unsigned IPA
-    instance_type: mac_mini_m2
-    max_build_duration: 90
+  fqapp-ios-m4-once:
+    name: FQApp iOS - unsigned IPA (M4, 20 min)
+    instance_type: mac_mini_m4
+    max_build_duration: 20
     environment:
       flutter: '3.47.9'
       xcode: latest
       cocoapods: default
       vars:
         RUST_VERSION: '1.99.1'
-        FRB_VERSION: '2.13.0'
         APP_NAME: fqapp
     scripts:
       - name: Verify Apple and Flutter toolchains
@@ -39,7 +38,9 @@ workflows:
           export RUSTUP_TOOLCHAIN="$RUST_VERSION"
           rustc --version
           cargo --version
-          cargo install flutter_rust_bridge_codegen --version "$FRB_VERSION" --locked
+          # Both generated bridge files are already committed. This build does not run codegen.
+          test -s rust/src/frb_generated.rs
+          test -s lib/src/rust/frb_generated.dart
           bash ./scripts/build_rust_ios.sh
       - name: Generate iOS app icon
         script: |

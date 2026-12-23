@@ -157,14 +157,30 @@ void main() {
     testWidgets('shows the selected count above a direct comment list', (
       tester,
     ) async {
-      await pumpSheet(tester, load: (_, _) async => const BookCommentPage());
+      final taps = <int>[];
+      await pumpSheet(
+        tester,
+        load: (paragraph, cursor) async {
+          taps.add(paragraph.paraIndex);
+          if (taps.length == 1) return const BookCommentPage();
+          return const BookCommentPage(
+            comments: [BookComment(id: 'a1', text: '本段评论已恢复')],
+          );
+        },
+      );
       expect(find.text('12条评论'), findsOneWidget);
       expect(find.text('共 15 条 · 2 段'), findsNothing);
       expect(find.text('全部'), findsNothing);
       expect(find.text('最新'), findsNothing);
       expect(find.text('第 1 段 · 12'), findsNothing);
       expect(find.text('“对不起......”'), findsNothing);
-      expect(find.text('暂无评论'), findsOneWidget);
+      expect(find.text('暂无评论'), findsNothing);
+      expect(find.text('暂时未能加载这段的评论'), findsOneWidget);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(taps, [0, 0]);
+      expect(find.text('本段评论已恢复'), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
     });
 
     testWidgets('opens on the first paragraph and shows its comments', (

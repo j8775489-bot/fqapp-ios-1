@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -31,6 +32,145 @@ void main() {
   );
 
   const special = 'id &mode=changed#+/中文%';
+
+  group('reader paragraph recovery', () {
+    const paragraph = ParagraphIdeas(
+      paraIndex: 10004,
+      count: 12,
+      commentIds: ['a', 'a', 'b'],
+    );
+    final requests = <Uri>[];
+    setUp(requests.clear);
+
+    ApiClient clientFor(List<Map<String, dynamic>> responses) {
+      final transport = MockClient((request) async {
+        requests.add(request.url);
+        final body = responses.removeAt(0);
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
+      });
+      addTearDown(transport.close);
+      return ApiClient(client: transport, baseUrl: 'http://localhost:9000');
+    }
+
+    Map<String, dynamic> comments(List<String> ids, {int next = 0}) => {
+      'code': 0,
+      'data': {
+        'common_list_info': {'has_more': next > 0, 'cursor': '$next'},
+        'data_list': [
+          for (final id in ids)
+            {
+              'comment': {
+                'comment_id': id,
+                'common': {
+                  'content': {'text': '正文$id'},
+                },
+              },
+            },
+        ],
+      },
+    };
+
+    const directory = {
+      'code': 200,
+      'data': {
+        'item_data_list': [
+          {'item_id': 'chapter', 'title': '第一章', 'version': 'fresh'},
+        ],
+      },
+    };
+
+    test('uses the idea version and decodes a nested paragraph page', () async {
+      final api = clientFor([
+        {'code': 200, 'data': comments(['a'])},
+      ]);
+      final load = api.paragraphLoader(
+        'book',
+        'chapter',
+        chapterVersion: 'old',
+        ideaVersion: ' current ',
+      );
+      expect((await load(paragraph, null)).comments.single.text, '正文a');
+      expect(requests.single.queryParameters['item_version'], 'current');
+      expect(requests.single.queryParameters['para_index'], '10004');
+    });
+
+    for (final invalid in [true, false]) {
+      test('refreshes once and keeps the recovered version ($invalid)', () async {
+        final api = clientFor([
+          if (invalid) {'code': 103001} else comments([]),
+          directory,
+          comments(['a'], next: 20),
+          comments(['b']),
+        ]);
+        final load = api.paragraphLoader(
+          'book',
+          'chapter',
+          chapterVersion: 'stale',
+          ideaVersion: '',
+        );
+        final page = await load(paragraph, null);
+        expect(page.comments.single.id, 'a');
+        final next = await load(paragraph, '${page.nextOffset}');
+        expect(next.comments.single.id, 'b');
+        expect(requests, hasLength(4));
+        expect(requests[1].path, endsWith('/directory'));
+        expect(requests[2].queryParameters['item_version'], 'fresh');
+        expect(requests[3].queryParameters['item_version'], 'fresh');
+        expect(requests[3].queryParameters['cursor'], '20');
+      });
+    }
+
+    test('only shows requested IDs from a mixed insert response', () async {
+      final api = clientFor([
+        comments([]),
+        directory,
+        comments(['other', 'b', 'b', 'a'], next: 20),
+      ]);
+      final load = api.paragraphLoader(
+        'book',
+        'chapter',
+        chapterVersion: 'fresh',
+        ideaVersion: '',
+      );
+      final page = await load(paragraph, null);
+      expect(page.comments.map((c) => c.id), ['b', 'a']);
+      expect(page.hasMore, isFalse);
+      expect(page.totalCount, 12);
+      expect(requests, hasLength(3));
+      final query = requests.last.queryParameters;
+      expect(query['insert_comment_ids'], 'a,b');
+      expect(query['item_version'], 'fresh');
+      expect(query['para_index'], '10004');
+      expect(query['group_id'], 'chapter');
+      expect(query['server_channel'], '38');
+    });
+
+    test('an empty page can advance once without scrolling', () async {
+      final api = clientFor([comments([], next: 20), comments(['a'])]);
+      final load = api.paragraphLoader(
+        'book',
+        'chapter',
+        chapterVersion: 'fresh',
+        ideaVersion: '',
+      );
+      expect((await load(paragraph, null)).comments.single.id, 'a');
+      expect(requests, hasLength(2));
+      expect(requests.last.queryParameters['cursor'], '20');
+    });
+
+    test('does not restart pagination or swallow a rejected cursor', () async {
+      final api = clientFor([comments(['a'], next: 20), {'code': 103001}]);
+      final load = api.paragraphLoader(
+        'book',
+        'chapter',
+        chapterVersion: 'fresh',
+        ideaVersion: '',
+      );
+      await load(paragraph, null);
+      await expectLater(load(paragraph, '20'), throwsA(isA<ApiException>()));
+      expect(requests, hasLength(2));
+    });
+  });
 
   group('paragraph comments from saved catalogues', () {
     for (final savedVersion in ['', 'saved-version']) {

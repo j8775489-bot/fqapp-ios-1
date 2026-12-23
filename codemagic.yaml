@@ -1,10 +1,10 @@
 # FQApp iOS: unsigned, device arm64, manual build only.
 # No signing credentials or publishing integrations required.
 workflows:
-  fqapp-ios-unsigned:
-    name: FQApp reader v2 - unsigned IPA (M2)
-    instance_type: mac_mini_m2
-    max_build_duration: 40
+  fqapp-v2-m4-once:
+    name: FQApp reader v2 - unsigned IPA (M4, 15 min)
+    instance_type: mac_mini_m4
+    max_build_duration: 15
     environment:
       flutter: '3.47.9'
       xcode: latest

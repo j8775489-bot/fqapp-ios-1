@@ -809,7 +809,9 @@ class ApiClient {
       final needsVersion = version.isEmpty;
       if (needsVersion) version = await _chapterVersion(bookId, itemId);
 
+      ApiException? versionError;
       Future<BookCommentPage> firstPage() async {
+        versionError = null;
         try {
           final page = await fetch();
           // A filtered first page cannot scroll to request its own successor.
@@ -819,6 +821,7 @@ class ApiClient {
           return page;
         } on ApiException catch (error) {
           if (error.upstreamCode != 103001) rethrow;
+          versionError = error;
           return const BookCommentPage();
         }
       }
@@ -847,7 +850,11 @@ class ApiClient {
       final ids = paragraph.commentIds
           .where((id) => id.isNotEmpty && !id.contains(','))
           .toSet();
-      if (ids.isEmpty) return page;
+      if (ids.isEmpty) {
+        final error = versionError;
+        if (error != null) throw error;
+        return page;
+      }
       final requested = ids.take(20).toList();
       final pinned = await fetch(ids: requested);
       final pending = requested.toSet();
@@ -920,9 +927,13 @@ class ApiClient {
     return Isolate.run(() {
       final payload = _decodeEnvelope(status, bytes);
       final data = payload['data'];
-      if ('${payload['code']}' == '103001' ||
-          (data is Map && '${data['code']}' == '103001')) {
-        throw const ApiException('段落信息无效', upstreamCode: 103001);
+      // Some other reader features treat unavailable data as optional.
+      // For a counted paragraph the UI needs the actual failure code.
+      for (final raw in [payload['code'], if (data is Map) data['code']]) {
+        final code = int.tryParse('$raw');
+        if (code != null && code != 0 && code != 200) {
+          throw ApiException('段评服务暂时不可用', upstreamCode: code);
+        }
       }
       return parseParagraphComments(payload);
     });
@@ -1834,7 +1845,7 @@ Map<String, dynamic> _decodeEnvelope(int statusCode, List<int> bodyBytes) {
       !isUnavailableIdeaCode(payload['code'])) {
     throw ApiException(
       '${payload['message'] ?? '请求失败'}',
-      upstreamCode: payload['code'] is int ? payload['code'] as int : null,
+      upstreamCode: int.tryParse('${payload['code']}'),
     );
   }
   if (payload['success'] == false) {

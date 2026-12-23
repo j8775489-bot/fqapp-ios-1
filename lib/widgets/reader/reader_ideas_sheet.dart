@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/book_comment.dart';
 import '../../models/chapter_ideas.dart';
 import '../../models/comment_reply.dart';
+import '../../services/api_client.dart' show ApiException;
 import '../../services/reader_preferences.dart';
 import '../comment_emoji.dart';
 import '../comment_images.dart';
@@ -61,6 +62,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
 
   bool _loading = false;
   bool _failed = false;
+  int? _failureCode;
   final ScrollController _scroll = ScrollController();
 
   Color get _textColor =>
@@ -145,10 +147,13 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         _loading = false;
       });
       unawaited(_settleAfterScroll());
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _failed = true;
+        _failureCode = error is ApiException
+            ? error.upstreamCode ?? error.statusCode
+            : null;
         _loading = false;
       });
     }
@@ -270,9 +275,14 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              _failed ? '评论加载失败' : '暂时未能加载这段的评论',
+              _failed ? '评论加载失败' : '段评服务未返回可显示的评论',
               style: TextStyle(color: _mutedColor, fontSize: 13),
             ),
+            if (_failed && _failureCode != null)
+              Text(
+                '段评错误码 $_failureCode',
+                style: TextStyle(color: _mutedColor, fontSize: 12),
+              ),
             TextButton(
               onPressed: _load,
               child: Text('重试', style: TextStyle(color: _textColor)),

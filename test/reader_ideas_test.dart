@@ -7,6 +7,7 @@ import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/comment_reply.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/api_client.dart' show ApiException;
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/eink_refresh.dart';
@@ -175,7 +176,7 @@ void main() {
       expect(find.text('第 1 段 · 12'), findsNothing);
       expect(find.text('“对不起......”'), findsNothing);
       expect(find.text('暂无评论'), findsNothing);
-      expect(find.text('暂时未能加载这段的评论'), findsOneWidget);
+      expect(find.text('段评服务未返回可显示的评论'), findsOneWidget);
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
       expect(taps, [0, 0]);
@@ -406,6 +407,20 @@ void main() {
         expect(older, lessThan(newest));
       },
     );
+
+    testWidgets('shows the numeric service error without leaking response text', (
+      tester,
+    ) async {
+      await pumpSheet(
+        tester,
+        load: (_, _) async =>
+            throw const ApiException('private detail', upstreamCode: 110001),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('段评错误码 110001'), findsOneWidget);
+      expect(find.textContaining('private detail'), findsNothing);
+      expect(find.text('重试'), findsOneWidget);
+    });
 
     testWidgets('retries a failed load for the same paragraph', (tester) async {
       final requested = <int>[];

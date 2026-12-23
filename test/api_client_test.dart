@@ -145,6 +145,33 @@ void main() {
       expect(query['server_channel'], '38');
     });
 
+    test('a failed paragraph fallback exposes its numeric service error', () async {
+      for (final body in [
+        {'code': 110001},
+        {'code': 200, 'data': {'code': '110001'}},
+        {'code': 1301008},
+      ]) {
+        final api = clientFor([body]);
+        final load = api.paragraphLoader(
+          'book',
+          'chapter',
+          chapterVersion: 'fresh',
+          ideaVersion: '',
+        );
+        await expectLater(
+          load(paragraph, null),
+          throwsA(
+            isA<ApiException>().having(
+              (e) => e.upstreamCode,
+              'code',
+              body['code'] == 1301008 ? 1301008 : 110001,
+            ),
+          ),
+        );
+      }
+      expect(requests, hasLength(3));
+    });
+
     test('an empty page can advance once without scrolling', () async {
       final api = clientFor([comments([], next: 20), comments(['a'])]);
       final load = api.paragraphLoader(

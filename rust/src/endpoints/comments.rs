@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::endpoints::base::{
     dragon_read_headers, dragon_read_json_headers, reading724_params, Upstream, UpstreamMode,
-    UpstreamRequestSpec, HOST_FQNOVEL,
+    UpstreamRequestSpec, HOST_FQNOVEL, HOST_FQNOVELC,
 };
 use crate::endpoints::util::{clean_item_ids, default_val, int_default};
 use crate::endpoints::{Ctx, Params, Server};
@@ -231,6 +231,214 @@ fn idea_list_body(item_id: &str, item_version: &str, comment_source: i64) -> Api
     serde_json::to_vec(&body).map_err(|e| ApiError::Internal(e.to_string()))
 }
 
+// Paragraph fallback ported from ui70/novel-core#11 (GPL-3.0), adapted to
+// this release's UpstreamRequestSpec. Also cover a successful but blank page.
+const PARAGRAPH_COMMENTS_LEGACY_PATH: &str = "/reading/ugc/idea/comment_list/v";
+const PARAGRAPH_COMMENTS_KLINK_EGDI: &str =
+    "AALICSHyibT6nso6vVhSmUYe_M0JfTI3jPPJpWMYHGCMGTCBcTviDZNx";
+/// `group_type` the shell sends for paragraph comments (`1` is book reviews).
+const PARAGRAPH_GROUP_TYPE: i64 = 15;
+
+fn comment_code(value: &Value) -> Option<i64> {
+    let code = value.get("code")?;
+    code.as_i64().or_else(|| code.as_str()?.parse().ok())
+}
+
+fn needs_paragraph_fallback(value: &Value) -> bool {
+    match comment_code(value) {
+        Some(110001 | 103001 | 1301008) => return true,
+        Some(0 | 200) | None => {}
+        _ => return false,
+    }
+    let page = &value["data"];
+    if page.get("code").is_some() {
+        return needs_paragraph_fallback(page);
+    }
+    let page = page.get("data").filter(|v| v.is_object()).unwrap_or(page);
+    // Do not replace a working list, including image-only comments.
+    !page["data_list"].as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            let content = &row["comment"]["common"]["content"];
+            content["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+                || content["image_data_list"]["image_data"]
+                    .as_array()
+                    .is_some_and(|images| !images.is_empty())
+        })
+    })
+}
+
+async fn legacy_paragraph_page(ctx: &Ctx, p: &BookReviewParams) -> ApiResult<Value> {
+    let mut query = reading724_params();
+    let offset = p.cursor.parse::<u64>().unwrap_or(0);
+    query.extend([
+        ("book_id".into(), p.book_id.clone()),
+        ("item_id".into(), p.group_id.clone()),
+        ("item_version".into(), p.item_version.clone()),
+        ("para_index".into(), p.para_index.to_string()),
+        ("offset".into(), offset.to_string()),
+        ("count".into(), p.count.to_string()),
+        ("sort".into(), p.sort.to_string()),
+        ("query_type".into(), "0".into()),
+        ("should_not_impr".into(), "false".into()),
+        ("klink_egdi".into(), PARAGRAPH_COMMENTS_KLINK_EGDI.into()),
+    ]);
+    Upstream::new(ctx.up.clone())
+        .json(&UpstreamRequestSpec {
+            mode: UpstreamMode::DeviceSigned,
+            host: HOST_FQNOVELC.to_string(),
+            path: PARAGRAPH_COMMENTS_LEGACY_PATH.to_string(),
+            params: query,
+            headers: dragon_read_headers(),
+            ..Default::default()
+        })
+        .await
+}
+
+/// Re-shapes the legacy `comments[]` payload into the primary endpoint's
+/// `common_list_info + data_list[]` envelope so callers keep one parser.
+fn legacy_comments_to_book_reviews(legacy: &Value) -> Value {
+    let data = legacy.get("data").cloned().unwrap_or_else(|| json!({}));
+    let comments = data
+        .get("comments")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let data_list: Vec<Value> = comments
+        .iter()
+        .map(legacy_comment_to_paragraph)
+        .filter(|comment| comment["permission_executed_by"] == 0)
+        .map(|comment| {
+            json!({
+                "comment": comment,
+                "data_type": 0,
+            })
+        })
+        .collect();
+    let next_offset = data.get("next_offset").cloned().unwrap_or_else(|| json!(0));
+    let cursor = match &next_offset {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        _ => "0".to_string(),
+    };
+    json!({
+        "code": 0,
+        "message": legacy.get("message").cloned().unwrap_or_else(|| json!("success")),
+        "data": {
+            "common_list_info": {
+                "cursor": cursor,
+                "has_more": data["has_more"] == true || data["has_more"] == 1,
+                "total": data.get("count").cloned().unwrap_or_else(|| json!(0)),
+            },
+            "data_list": data_list,
+        }
+    })
+}
+
+fn legacy_comment_to_paragraph(comment: &Value) -> Value {
+    let user = comment
+        .get("user_info")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let user_id = user.get("user_id").cloned().unwrap_or_else(|| json!(""));
+    // Legacy image entries carry `expand_web_url` / `web_uri` rather than the
+    // `web_url` the newer shape uses; normalize so the client's image parser
+    // (which reads `web_url`) keeps rendering legacy comment pictures.
+    let images: Vec<Value> = comment
+        .get("image_data")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let url = ["web_url", "expand_web_url", "web_uri"]
+                        .iter()
+                        .filter_map(|key| item.get(*key)?.as_str())
+                        .find(|url| !url.is_empty())?;
+                    Some(json!({ "web_url": url }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let permission = comment
+        .get("permission_executed_by")
+        .map(|value| {
+            let blocked = match value {
+                Value::Object(map) => map.values().any(|item| match item {
+                    Value::Number(number) => number.as_i64().unwrap_or(0) != 0,
+                    Value::Bool(flag) => *flag,
+                    Value::String(text) => !text.is_empty() && text != "0",
+                    Value::Null => false,
+                    _ => true,
+                }),
+                Value::Bool(flag) => *flag,
+                Value::Number(number) => number.as_i64().unwrap_or(0) != 0,
+                Value::String(text) => !text.is_empty() && text != "0",
+                _ => false,
+            };
+            if blocked {
+                json!(1)
+            } else {
+                json!(0)
+            }
+        })
+        .unwrap_or_else(|| json!(0));
+    let mut common = json!({
+        "comment_type": comment.get("comment_type").cloned().unwrap_or_else(|| json!(0)),
+        "content": {
+            "text": comment.get("text").cloned().unwrap_or_else(|| json!("")),
+            "image_data_list": { "image_data": images },
+        },
+        "create_timestamp": comment
+            .get("create_timestamp")
+            .cloned()
+            .unwrap_or_else(|| json!(0)),
+        "group_id": comment.get("group_id").cloned().unwrap_or_else(|| json!("")),
+        "service_id": comment.get("service_id").cloned().unwrap_or_else(|| json!("")),
+        "status": comment.get("status").cloned().unwrap_or_else(|| json!(0)),
+        "user_info": {
+            "base_info": {
+                "user_name": user.get("user_name").cloned().unwrap_or_else(|| json!("")),
+                "user_avatar": user.get("user_avatar").cloned().unwrap_or_else(|| json!("")),
+                "user_id_str": comment
+                    .get("creator_id")
+                    .cloned()
+                    .unwrap_or_else(|| user_id.clone()),
+                "user_id": user_id,
+            },
+            "user_tag": {
+                "is_author": user
+                    .get("is_author")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
+        },
+    });
+    if let Some(suffix) = comment.get("date_suffix_text") {
+        common["date_suffix_text"] = suffix.clone();
+    }
+    let author_digg_time = if comment
+        .get("has_author_digg")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        1
+    } else {
+        0
+    };
+    json!({
+        "comment_id": comment.get("comment_id").cloned().unwrap_or_else(|| json!("")),
+        "common": common,
+        "stat": {
+            "digg_count": comment.get("digg_count").cloned().unwrap_or_else(|| json!(0)),
+            "read_duration": comment.get("read_duration").cloned().unwrap_or_else(|| json!(0)),
+            "reply_count": comment.get("reply_count").cloned().unwrap_or_else(|| json!(0)),
+        },
+        "user_action": { "author_digg_time": author_digg_time },
+        "permission_executed_by": permission,
+        "group_id": comment.get("group_id").cloned().unwrap_or_else(|| json!("")),
+    })
+}
+
 fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let book_id = params.get_str("book_id");
@@ -243,7 +451,7 @@ fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
             ));
         }
 
-        let body = book_review_body(&BookReviewParams {
+        let request = BookReviewParams {
             book_id,
             group_id: group_id.clone(),
             group_type: int_default(&params.get_str("group_type"), 1),
@@ -258,9 +466,9 @@ fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
             sort: int_default(&params.get_str("sort"), 1),
             fold_type: int_default(&params.get_str("fold_type"), 1),
             cursor: params.get_str("cursor"),
-        })?;
-
-        Upstream::new(ctx.up.clone())
+        };
+        let body = book_review_body(&request)?;
+        let primary = Upstream::new(ctx.up.clone())
             .json(&UpstreamRequestSpec {
                 mode: UpstreamMode::DeviceSigned,
                 method: Some("POST".to_string()),
@@ -271,7 +479,38 @@ fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
                 headers: dragon_read_json_headers(),
                 ..Default::default()
             })
-            .await
+            .await;
+
+        // Only ordinary paragraph lists have a corresponding legacy endpoint.
+        // Never substitute a different list for an explicit ID lookup.
+        if request.group_type != PARAGRAPH_GROUP_TYPE
+            || !request.insert_ids.is_empty()
+            || request.item_version.is_empty()
+            || request.book_id.is_empty()
+            || request.para_index < 0
+            || primary.as_ref().is_ok_and(|v| !needs_paragraph_fallback(v))
+        {
+            return primary;
+        }
+
+        match legacy_paragraph_page(ctx, &request).await {
+            Ok(page) if matches!(comment_code(&page), Some(0 | 200))
+                && page["data"]["comments"].is_array() =>
+            {
+                let normalized = legacy_comments_to_book_reviews(&page);
+                // Preserve a real error or an advancing cursor on an empty fallback.
+                if normalized["data"]["data_list"].as_array().is_some_and(|rows| !rows.is_empty()) {
+                    return Ok(normalized);
+                }
+            }
+            Ok(page) if !matches!(comment_code(&page), Some(0 | 200) | None) => {
+                if primary.as_ref().is_ok_and(|v| matches!(comment_code(v), Some(0 | 200))) {
+                    return Ok(page);
+                }
+            }
+            _ => {}
+        }
+        primary
     })
 }
 

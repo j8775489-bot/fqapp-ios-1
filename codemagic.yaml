@@ -2,16 +2,15 @@
 # No signing credentials or publishing integrations required.
 workflows:
   fqapp-ios-unsigned:
-    name: FQApp iOS - unsigned IPA
+    name: FQApp reader v2 - unsigned IPA (M2)
     instance_type: mac_mini_m2
-    max_build_duration: 90
+    max_build_duration: 40
     environment:
       flutter: '3.47.9'
       xcode: latest
       cocoapods: default
       vars:
         RUST_VERSION: '1.99.1'
-        FRB_VERSION: '2.13.0'
         APP_NAME: fqapp
     scripts:
       - name: Verify Apple and Flutter toolchains
@@ -39,7 +38,8 @@ workflows:
           export RUSTUP_TOOLCHAIN="$RUST_VERSION"
           rustc --version
           cargo --version
-          cargo install flutter_rust_bridge_codegen --version "$FRB_VERSION" --locked
+          test -s rust/src/frb_generated.rs
+          test -s lib/src/rust/frb_generated.dart
           bash ./scripts/build_rust_ios.sh
       - name: Generate iOS app icon
         script: |
@@ -76,7 +76,7 @@ workflows:
       - name: Build iOS release without code signing
         script: |
           set -euo pipefail
-          flutter build ios --release --no-codesign
+          flutter build ios --release --no-codesign --build-number=207
       - name: Package and verify unsigned IPA
         script: |
           set -euo pipefail
@@ -86,12 +86,12 @@ workflows:
           ditto "$APP" build/ios/pack/Payload/Runner.app
           (
             cd build/ios/pack
-            zip -qry "$CM_BUILD_DIR/build/ios/ipa/fqapp_ios_unsigned.ipa" Payload
+            zip -qry "$CM_BUILD_DIR/build/ios/ipa/fqapp_reader_v2_b207_unsigned.ipa" Payload
           )
           cd "$CM_BUILD_DIR/build/ios/ipa"
-          shasum -a 256 fqapp_ios_unsigned.ipa > fqapp_ios_unsigned.ipa.sha256
-          unzip -tq fqapp_ios_unsigned.ipa
-          cat fqapp_ios_unsigned.ipa.sha256
+          shasum -a 256 fqapp_reader_v2_b207_unsigned.ipa > fqapp_reader_v2_b207_unsigned.ipa.sha256
+          unzip -tq fqapp_reader_v2_b207_unsigned.ipa
+          cat fqapp_reader_v2_b207_unsigned.ipa.sha256
     artifacts:
       - build/ios/ipa/*.ipa
       - build/ios/ipa/*.sha256

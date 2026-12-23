@@ -11,7 +11,7 @@ name: iOS IPA
 
 on:
   push:
-    branches: [master, fix-reader-comments]
+    branches: [master, fix-reader-comments, fix-reader-comments-v2]
     tags: ['v*']
     paths: &ios_paths
       - 'lib/**'
@@ -61,7 +61,7 @@ env:
 
 jobs:
   reader-tests:
-    if: github.ref == 'refs/heads/fix-reader-comments'
+    if: startsWith(github.ref, 'refs/heads/fix-reader-comments')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -80,7 +80,23 @@ jobs:
           test/chapter_ideas_test.dart test/reader_ideas_test.dart
       - run: flutter analyze --no-pub
 
+  paragraph-contract:
+    if: github.ref == 'refs/heads/fix-reader-comments-v2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Exercise the real Rust dispatcher against mock comment responses
+        run: cargo test --locked --manifest-path rust/Cargo.toml --test paragraph_comments_contract
+
   build-ios:
+    # This branch packages on the personal free M2, not a second Mac.
+    if: github.ref != 'refs/heads/fix-reader-comments-v2'
     name: Build unsigned IPA
     runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60

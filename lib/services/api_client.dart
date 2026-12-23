@@ -771,6 +771,95 @@ class ApiClient {
     }
   }
 
+  Future<String> _chapterVersion(String bookId, String itemId) async {
+    final volumes = await directoryChapters(bookId);
+    for (final chapter in volumes.expand((volume) => volume)) {
+      if (chapter.itemId == itemId && chapter.version.trim().isNotEmpty) {
+        return chapter.version.trim();
+      }
+    }
+    throw const ApiException('章节信息暂时无法加载');
+  }
+
+  /// One loader per open sheet. A cursor belongs to the version that produced
+  /// it, including when the first page recovered from a stale saved catalogue.
+  Future<BookCommentPage> Function(ParagraphIdeas, String?) paragraphLoader(
+    String bookId,
+    String itemId, {
+    required String chapterVersion,
+    required String ideaVersion,
+  }) {
+    var version = ideaVersion.trim();
+    if (version.isEmpty) version = chapterVersion.trim();
+
+    return (paragraph, cursor) async {
+      Future<BookCommentPage> fetch({
+        String? after,
+        List<String> ids = const [],
+      }) => paragraphComments(
+        bookId,
+        itemId,
+        itemVersion: version,
+        paraIndex: paragraph.paraIndex,
+        cursor: after,
+        insertCommentIds: ids,
+      );
+
+      if (cursor != null && cursor.isNotEmpty) return fetch(after: cursor);
+      final needsVersion = version.isEmpty;
+      if (needsVersion) version = await _chapterVersion(bookId, itemId);
+
+      Future<BookCommentPage> firstPage() async {
+        try {
+          final page = await fetch();
+          // A filtered first page cannot scroll to request its own successor.
+          if (page.isEmpty && page.hasMore && page.nextOffset > 0) {
+            return await fetch(after: '${page.nextOffset}');
+          }
+          return page;
+        } on ApiException catch (error) {
+          if (error.upstreamCode != 103001) rethrow;
+          return const BookCommentPage();
+        }
+      }
+
+      var page = await firstPage();
+      if (!page.isEmpty || !paragraph.hasIdeas) return page;
+
+      // Refresh at most once, and never issue the same list request twice.
+      if (!needsVersion) {
+        var fresh = version;
+        try {
+          fresh = await _chapterVersion(bookId, itemId);
+        } on Exception {
+          if (paragraph.commentIds.isEmpty) rethrow;
+        }
+        if (fresh != version) {
+          version = fresh;
+          page = await firstPage();
+          if (!page.isEmpty) return page;
+        }
+      }
+
+      // Keep channel, chapter and paragraph on the ID lookup. The upstream can
+      // mix unrelated rows into an insert response. Never display those rows
+      // or use the insert response's cursor to paginate the paragraph.
+      final ids = paragraph.commentIds
+          .where((id) => id.isNotEmpty && !id.contains(','))
+          .toSet();
+      if (ids.isEmpty) return page;
+      final requested = ids.take(20).toList();
+      final pinned = await fetch(ids: requested);
+      final pending = requested.toSet();
+      return BookCommentPage(
+        comments: List.unmodifiable(
+          pinned.comments.where((comment) => pending.remove(comment.id)),
+        ),
+        totalCount: paragraph.count,
+      );
+    };
+  }
+
   /// Comment bodies for one paragraph.
   ///
   /// Note: `server_channel` must be **38**, not the 43 the official presenter
@@ -797,22 +886,13 @@ class ApiClient {
     required int paraIndex,
     int count = 20,
     String? cursor,
+    List<String> insertCommentIds = const [],
   }) async {
     // Old saved catalogues have no version. Refresh it on demand instead of
     // turning a paragraph with a nonzero bubble count into an empty page.
-    var version = itemVersion.trim();
-    if (version.isEmpty) {
-      final volumes = await directoryChapters(bookId);
-      for (final chapter in volumes.expand((volume) => volume)) {
-        if (chapter.itemId == itemId) {
-          version = chapter.version.trim();
-          break;
-        }
-      }
-      if (version.isEmpty) {
-        throw const ApiException('章节信息暂时无法加载');
-      }
-    }
+    final version = itemVersion.trim().isEmpty
+        ? await _chapterVersion(bookId, itemId)
+        : itemVersion.trim();
     final response = await _get(
       _url('/api/v1/books/${Uri.encodeComponent(bookId)}/reviews', {
         'book_id': bookId,
@@ -826,6 +906,8 @@ class ApiClient {
         'server_channel': '38',
         'para_index': '$paraIndex',
         'item_version': version,
+        if (insertCommentIds.isNotEmpty)
+          'insert_comment_ids': insertCommentIds.join(','),
         'count': '$count',
         // Pagination token: the numeric `common_list_info.cursor` of the
         // previous page. Omitted on the first request so it stays byte for
@@ -835,9 +917,15 @@ class ApiClient {
     );
     final status = response.statusCode;
     final bytes = response.bodyBytes;
-    return Isolate.run(
-      () => parseParagraphComments(_decodeEnvelope(status, bytes)),
-    );
+    return Isolate.run(() {
+      final payload = _decodeEnvelope(status, bytes);
+      final data = payload['data'];
+      if ('${payload['code']}' == '103001' ||
+          (data is Map && '${data['code']}' == '103001')) {
+        throw const ApiException('段落信息无效', upstreamCode: 103001);
+      }
+      return parseParagraphComments(payload);
+    });
   }
 
   // --- Discovery: suggestions, hot search, authors, ranks ------------------

@@ -69,6 +69,16 @@ extension _ReaderPageIdeas on _ReaderPageState {
     if (ideaSnapshot.isEmpty) return;
     _setControlsVisible(false);
     final chapter = sourceChapter ?? widget.chapters[_index];
+    final resolver = widget.commentResolver;
+    final loadComments = resolver == null
+        ? ApiClient.instance.paragraphLoader(
+            widget.bookId,
+            chapter.itemId,
+            chapterVersion: chapter.version,
+            ideaVersion: ideaSnapshot.itemVersion,
+          )
+        : (ParagraphIdeas paragraph, String? cursor) =>
+              resolver(chapter.itemId, paragraph, cursor);
     // Keep immersive on while the sheet is open (#57): the sheet pushes a
     // route, which would otherwise release the system bars. The flag is
     // read by [_syncSystemBars] when the route change lands.
@@ -101,18 +111,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
             preset: _effectivePreset,
             // Each bubble opens only that paragraph's comments.
             initialParaIndex: focusParaIndex,
-            loadComments: (paragraph, cursor) async {
-              final resolver = widget.commentResolver;
-              if (resolver != null) {
-                return resolver(chapter.itemId, paragraph, cursor);
-              }
-              return _defaultComments(
-                chapter,
-                paragraph,
-                ideaSnapshot.itemVersion,
-                cursor,
-              );
-            },
+            loadComments: loadComments,
             // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
             // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
             replyLoader: _ideasReplyLoader(),
@@ -138,29 +137,9 @@ extension _ReaderPageIdeas on _ReaderPageState {
     }
   }
 
-  /// Default idea fetch and comment resolution; see [ReaderPage.ideasLoader].
+  /// Default idea fetch; see [ReaderPage.ideasLoader].
   Future<ChapterIdeas> _defaultIdeas(String itemId) =>
       ApiClient.instance.chapterIdeas(itemId);
-
-  /// Loads one paragraph's comments.
-  ///
-  /// Note: the upstream wants `server_channel=38` here, not the 43 the official
-  /// presenter assigns, and it needs the chapter version — see
-  /// .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
-  Future<BookCommentPage> _defaultComments(
-    Chapter chapter,
-    ParagraphIdeas paragraph,
-    String ideaVersion,
-    String? cursor,
-  ) {
-    return ApiClient.instance.paragraphComments(
-      widget.bookId,
-      chapter.itemId,
-      itemVersion: chapter.version.isNotEmpty ? chapter.version : ideaVersion,
-      paraIndex: paragraph.paraIndex,
-      cursor: cursor,
-    );
-  }
 
   /// Loads one comment's replies for the paragraph sheet.
   ///

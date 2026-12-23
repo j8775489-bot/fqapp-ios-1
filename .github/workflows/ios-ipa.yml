@@ -11,7 +11,7 @@ name: iOS IPA
 
 on:
   push:
-    branches: [master]
+    branches: [master, fix-reader-comments]
     tags: ['v*']
     paths: &ios_paths
       - 'lib/**'
@@ -54,14 +54,32 @@ env:
   # 必须与 pubspec.lock / android-apk.yml 保持一致：pubspec.lock 按 3.47 解析，
   # 换版本会让 --enforce-lockfile 失败。Xcode 27 的适配补丁在 3.47.0 才进。
   FLUTTER_VERSION: '3.47.9'
-  # 与 rust/Cargo.toml 里 flutter_rust_bridge = "=2.13.0" 对应，codegen 与 crate 必须同版本。
-  FRB_VERSION: '2.13.0'
   # IOS.md 记录的验证版本。GitHub 的 macos-* runner 预装 Rust，但版本会漂，
   # 显式钉住才能复现作者的构建。
   RUST_VERSION: '1.99.1'
   APP_NAME: fqapp
 
 jobs:
+  reader-tests:
+    if: github.ref == 'refs/heads/fix-reader-comments'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - name: Check paragraph data, recovery and reader UI
+        run: >-
+          flutter test --no-pub --reporter expanded
+          test/api_client_test.dart test/book_comment_test.dart
+          test/chapter_ideas_test.dart test/reader_ideas_test.dart
+      - run: flutter analyze --no-pub
+
   build-ios:
     name: Build unsigned IPA
     runs-on: ${{ inputs.runner || 'macos-15' }}
@@ -109,8 +127,10 @@ jobs:
       - name: Resolve dependencies
         run: flutter pub get --enforce-lockfile
 
-      - name: Install flutter_rust_bridge_codegen
-        run: cargo install flutter_rust_bridge_codegen --version "$FRB_VERSION" --locked
+      - name: Verify checked-in Rust bridge bindings
+        run: |
+          test -s rust/src/frb_generated.rs
+          test -s lib/src/rust/frb_generated.dart
 
       # scripts/generate_app_icons.py 头部写明依赖 Pillow >= 9.1（Image.Resampling）。
       # runner 上的 python3 是 Homebrew 的，PEP 668 下可能需要 --break-system-packages。
@@ -184,7 +204,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           shasum -a 256 "${APP_NAME}_ios_unsigned.ipa" > "${APP_NAME}_ios_unsigned.ipa.sha256"
           cat "${APP_NAME}_ios_unsigned.ipa.sha256"
-          unzip -l "${APP_NAME}_ios_unsigned.ipa" | sed -n '1,20p'
+          unzip -tq "${APP_NAME}_ios_unsigned.ipa"
 
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -198,7 +198,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         ...next.comments.where((c) => !seen.contains(c.id)),
       ]),
       totalCount: next.totalCount,
-      hasMore: next.hasMore,
+      hasMore: next.hasMore && next.nextOffset > page.nextOffset,
       nextOffset: next.nextOffset,
     );
   }
@@ -263,12 +263,16 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         ),
       );
     }
-    if (_failed) {
+    final comments = _page?.comments ?? const <BookComment>[];
+    if (_failed || (comments.isEmpty && _paragraph != null)) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('评论加载失败', style: TextStyle(color: _mutedColor, fontSize: 13)),
+            Text(
+              _failed ? '评论加载失败' : '暂时未能加载这段的评论',
+              style: TextStyle(color: _mutedColor, fontSize: 13),
+            ),
             TextButton(
               onPressed: _load,
               child: Text('重试', style: TextStyle(color: _textColor)),
@@ -277,11 +281,10 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         ),
       );
     }
-    final comments = _page?.comments ?? const <BookComment>[];
     if (comments.isEmpty) {
       return Center(
         child: Text(
-          _paragraph == null ? '本章还没有段评' : '暂无评论',
+          '本章还没有段评',
           style: TextStyle(color: _mutedColor, fontSize: 13),
         ),
       );

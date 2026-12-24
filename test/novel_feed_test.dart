@@ -5,7 +5,7 @@ import 'package:fqapp/pages/novel_discovery.dart';
 
 NovelMap book(String id, [int status = 1, int? time]) => {
   'book_id': id, 'book_name': '作品$id', 'creation_status': status,
-  if (time != null) 'last_chapter_first_pass_time': time,
+  'last_chapter_first_pass_time': ?time,
 };
 
 NovelMap page(int type, List<dynamic> books, {int? next}) => {

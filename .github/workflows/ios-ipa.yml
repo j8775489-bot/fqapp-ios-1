@@ -11,7 +11,7 @@ name: iOS IPA
 
 on:
   push:
-    branches: [master, fix-reader-comments, fix-reader-comments-v2]
+    branches: [master, fix-reader-comments, fix-reader-comments-v2, feature-home-novels-208]
     tags: ['v*']
     paths: &ios_paths
       - 'lib/**'
@@ -61,7 +61,7 @@ env:
 
 jobs:
   reader-tests:
-    if: startsWith(github.ref, 'refs/heads/fix-reader-comments')
+    if: startsWith(github.ref, 'refs/heads/fix-reader-comments') || github.ref == 'refs/heads/feature-home-novels-208'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -73,9 +73,10 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
       - run: flutter pub get --enforce-lockfile
-      - name: Check paragraph data, recovery and reader UI
+      - name: Check bookstore feeds, homepage and paragraph comments
         run: >-
           flutter test --no-pub --reporter expanded
+          test/novel_feed_test.dart test/home_page_test.dart test/home_provider_test.dart
           test/api_client_test.dart test/book_comment_test.dart
           test/chapter_ideas_test.dart test/reader_ideas_test.dart
       - run: flutter analyze --no-pub
@@ -96,7 +97,7 @@ jobs:
 
   build-ios:
     # This branch packages on the personal free M2, not a second Mac.
-    if: github.ref != 'refs/heads/fix-reader-comments-v2'
+    if: github.ref != 'refs/heads/fix-reader-comments-v2' && github.ref != 'refs/heads/feature-home-novels-208'
     name: Build unsigned IPA
     runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60

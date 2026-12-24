@@ -15,6 +15,7 @@ on:
     tags: ['v*']
     paths: &ios_paths
       - 'lib/**'
+      - 'test/novel_feed_test.dart'
       - 'ios/**'
       - 'native/**'
       - 'rust/**'

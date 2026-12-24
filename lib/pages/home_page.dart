@@ -28,6 +28,7 @@ import '../widgets/tab_swipe_area.dart';
 import 'cached_book_reader.dart';
 import 'category_page.dart';
 import 'detail_page.dart';
+import 'novel_discovery.dart';
 import 'rank_page.dart';
 import 'search_page.dart';
 import 'home_provider.dart';
@@ -292,7 +293,13 @@ class _HomePageState extends ConsumerState<HomePage> {
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final gridWidth = constraints.maxWidth - homeGutter * 2;
-                      final content = _contentSlivers(state, gridWidth);
+                      final content = <Widget>[
+                        if (state.tabIndex == 0 || state.tabIndex == 1)
+                          SliverToBoxAdapter(
+                            child: NovelShortcuts(onOpen: _openItem),
+                          ),
+                        ..._contentSlivers(state, gridWidth),
+                      ];
                       _rememberPreviewBody(
                         state.tabIndex,
                         content,

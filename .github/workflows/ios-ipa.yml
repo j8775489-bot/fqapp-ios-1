@@ -11,11 +11,12 @@ name: iOS IPA
 
 on:
   push:
-    branches: [master, fix-reader-comments, fix-reader-comments-v2, feature-home-novels-208]
+    branches: [master, fix-reader-comments, fix-reader-comments-v2, feature-home-novels-208, feature-recommend-rank-209]
     tags: ['v*']
     paths: &ios_paths
       - 'lib/**'
       - 'test/novel_feed_test.dart'
+      - 'test/recommend_rank_test.dart'
       - 'ios/**'
       - 'native/**'
       - 'rust/**'
@@ -62,7 +63,7 @@ env:
 
 jobs:
   reader-tests:
-    if: startsWith(github.ref, 'refs/heads/fix-reader-comments') || github.ref == 'refs/heads/feature-home-novels-208'
+    if: startsWith(github.ref, 'refs/heads/fix-reader-comments') || github.ref == 'refs/heads/feature-home-novels-208' || github.ref == 'refs/heads/feature-recommend-rank-209'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -77,6 +78,7 @@ jobs:
       - name: Check bookstore feeds, homepage and paragraph comments
         run: >-
           flutter test --no-pub --reporter expanded
+          test/recommend_rank_test.dart test/rank_page_visual_test.dart test/rank_test.dart test/rank_cache_test.dart
           test/novel_feed_test.dart test/home_page_test.dart test/home_provider_test.dart
           test/api_client_test.dart test/book_comment_test.dart
           test/chapter_ideas_test.dart test/reader_ideas_test.dart
@@ -98,7 +100,7 @@ jobs:
 
   build-ios:
     # This branch packages on the personal free M2, not a second Mac.
-    if: github.ref != 'refs/heads/fix-reader-comments-v2' && github.ref != 'refs/heads/feature-home-novels-208'
+    if: github.ref != 'refs/heads/fix-reader-comments-v2' && github.ref != 'refs/heads/feature-home-novels-208' && github.ref != 'refs/heads/feature-recommend-rank-209'
     name: Build unsigned IPA
     runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60

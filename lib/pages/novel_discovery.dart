@@ -5,6 +5,7 @@ import '../models/media_item.dart';
 import '../services/novel_feed.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_media_card.dart';
+import 'rank_page.dart';
 
 class NovelShortcuts extends StatelessWidget {
   const NovelShortcuts({super.key, required this.onOpen, this.createFeed});
@@ -14,46 +15,52 @@ class NovelShortcuts extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    Widget shortcut(String label, IconData icon, WidgetBuilder page) {
+      return Expanded(
+        child: InkWell(
+          key: ValueKey('novel_shortcut_$label'),
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => Navigator.push<void>(
+            context, MaterialPageRoute<void>(builder: page),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 2),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 22, color: palette.accentText),
+                const SizedBox(height: 4),
+                Text(label, textAlign: TextAlign.center, style: TextStyle(
+                  fontSize: 14, fontWeight: FontWeight.w600, color: palette.ink,
+                )),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
-      child: Row(
-        children: [
-          for (final lane in NovelLane.values) ...[
-            if (lane.index > 0) const SizedBox(width: 10),
-            Expanded(
-              child: Material(
-                color: palette.surface,
-                borderRadius: BorderRadius.circular(12),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () => Navigator.push<void>(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => _NovelPage(
-                        lane: lane, onOpen: onOpen, createFeed: createFeed,
-                      ),
-                    ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 13),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(lane == NovelLane.fresh
-                            ? Icons.auto_stories_outlined : Icons.update_rounded,
-                            size: 19, color: palette.accentText),
-                        const SizedBox(width: 6),
-                        Flexible(child: Text(lane.title, style: TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.w600, color: palette.ink,
-                        ))),
-                      ],
-                    ),
-                  ),
+      child: Material(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(14),
+        child: Row(
+          children: [
+            shortcut('推荐榜', Icons.leaderboard_rounded,
+                (_) => const RankPage(recommendedOnly: true)),
+            for (final lane in NovelLane.values)
+              shortcut(
+                lane.title,
+                lane == NovelLane.fresh
+                    ? Icons.auto_stories_outlined
+                    : Icons.update_rounded,
+                (_) => _NovelPage(
+                  lane: lane, onOpen: onOpen, createFeed: createFeed,
                 ),
               ),
-            ),
           ],
-        ],
+        ),
       ),
     );
   }

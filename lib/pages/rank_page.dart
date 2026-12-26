@@ -39,11 +39,16 @@ class RankPage extends StatefulWidget {
   final RankPageLoader? pageLoader;
   final RankCache? rankCache;
 
+  /// The homepage shortcut always requests the server's 推荐榜, regardless
+  /// of which board is first or how the backend numbers it today.
+  final bool recommendedOnly;
+
   const RankPage({
     super.key,
     this.catalogLoader,
     this.pageLoader,
     this.rankCache,
+    this.recommendedOnly = false,
   });
 
   @override
@@ -64,6 +69,31 @@ class _RankPageState extends State<RankPage> {
   int _rankIndex = 0;
   int _categoryIndex = 0;
   int _generation = 0;
+  int _nextOffset = 0;
+  bool _refreshing = false;
+  String? _notice;
+
+  RankCatalog? _recommendations(RankCatalog source) {
+    final tab = source.tabs.where((t) => t.name.trim() == '推荐榜').firstOrNull;
+    if (source.rankId.trim().isEmpty || source.rankId == '0' ||
+        tab == null || tab.algo <= 0) {
+      return null;
+    }
+    final categories = [
+      const RankCategory(name: '全部', id: 0),
+      ...source.categories.where((c) => c.id > 0),
+    ];
+    return RankCatalog(
+      rankId: source.rankId,
+      tabs: [tab],
+      categories: categories,
+    );
+  }
+
+  int _indexFor(RankCatalog catalog, int id) {
+    final index = catalog.categories.indexWhere((c) => c.id == id);
+    return index < 0 ? 0 : index;
+  }
 
   RankCache get _cache => widget.rankCache ?? RankCache.instance;
 
@@ -108,6 +138,19 @@ class _RankPageState extends State<RankPage> {
     } else {
       unawaited(_cache.saveCatalog(catalog));
     }
+    if (widget.recommendedOnly) {
+      final chosen = _recommendations(catalog);
+      if (chosen == null) {
+        setState(() {
+          _loading = false;
+          _error = '书城暂未提供推荐榜';
+          _catalog = RankCatalog.empty;
+        });
+        return;
+      }
+      _categoryIndex = _indexFor(chosen, _category?.id ?? 0);
+      catalog = chosen;
+    }
     setState(() => _catalog = catalog);
     await _loadFirst(generation);
   }
@@ -142,6 +185,10 @@ class _RankPageState extends State<RankPage> {
 
   Future<void> _loadFirst(int generation) async {
     final rank = _rank;
+    _page = RankBoard.empty;
+    _notice = null;
+    _refreshing = false;
+    _nextOffset = 0;
     // Stale-while-revalidate on the first page: a snapshot renders immediately
     // (fresh ones skip the network entirely), the refresh replaces it.
     final snapshot = rank == null
@@ -155,13 +202,15 @@ class _RankPageState extends State<RankPage> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _page = snapshot.board;
+        _nextOffset = _page.entries.length;
         _loading = false;
         _loadingMore = false;
         _loadMoreError = null;
         _empty = snapshot.board.isEmpty;
         _error = null;
       });
-      if (DateTime.now().difference(snapshot.savedAt) < RankCache.freshTtl) {
+      if (!widget.recommendedOnly &&
+          DateTime.now().difference(snapshot.savedAt) < RankCache.freshTtl) {
         return;
       }
     } else {
@@ -178,6 +227,7 @@ class _RankPageState extends State<RankPage> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _page = page;
+        _nextOffset = page.entries.length;
         _loading = false;
         _empty = page.isEmpty;
         _error = null;
@@ -196,12 +246,65 @@ class _RankPageState extends State<RankPage> {
         _loading = false;
         // A cached list stays on screen; the error page only takes over
         // when there was nothing to show.
-        if (_page.isEmpty) _error = userFacingError(error);
+        if (_page.isEmpty) {
+          _error = userFacingError(error);
+        } else if (widget.recommendedOnly) {
+          _notice = '刷新失败，当前显示上次的推荐榜';
+        }
+      });
+    }
+  }
+
+  Future<void> _refreshRecommendations() async {
+    if (_refreshing) return;
+    final generation = ++_generation;
+    final selectedId = _category?.id ?? 0;
+    setState(() {
+      _refreshing = true;
+      _loadingMore = false;
+      _loadMoreError = null;
+      _notice = null;
+    });
+    try {
+      final raw = await (widget.catalogLoader ?? _defaultCatalog)();
+      if (!mounted || generation != _generation) return;
+      final refreshed = _recommendations(raw);
+      if (refreshed == null) throw const FormatException('No recommendation board');
+      final renewedIndex = _indexFor(refreshed, selectedId);
+      final id = refreshed.categories[renewedIndex].id;
+      final algo = refreshed.tabs.single.algo;
+      final RankPageLoader load = widget.pageLoader ?? ApiClient.instance.rankBoard;
+      final page = await load(
+        rankId: refreshed.rankId,
+        algo: algo,
+        categoryId: id,
+        offset: 0,
+        startAt: 1,
+      );
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _catalog = refreshed;
+        _categoryIndex = renewedIndex;
+        _page = page;
+        _nextOffset = page.entries.length;
+        _empty = page.isEmpty;
+        _refreshing = false;
+      });
+      unawaited(_cache.saveCatalog(raw));
+      unawaited(_cache.saveBoard(
+        rankId: refreshed.rankId, algo: algo, categoryId: id, board: page,
+      ));
+    } catch (_) {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _refreshing = false;
+        _notice = '刷新失败，当前显示上次的推荐榜';
       });
     }
   }
 
   Future<void> _loadMore() async {
+    if (_refreshing) return;
     if (_loadingMore || _loading || !_page.hasMore || _page.isEmpty) return;
     final generation = _generation;
     setState(() {
@@ -210,14 +313,18 @@ class _RankPageState extends State<RankPage> {
     });
     try {
       final next = await _fetch(
-        offset: _page.entries.length,
-        startAt: _page.entries.length + 1,
+        offset: _nextOffset,
+        startAt: _nextOffset + 1,
       );
       if (!mounted || generation != _generation) return;
+      final seen = _page.entries.map((e) => e.id).toSet();
+      final fresh = next.entries.where((e) =>
+          !widget.recommendedOnly || e.id.isEmpty || seen.add(e.id)).toList();
       setState(() {
+        _nextOffset += next.entries.length;
         _page = RankBoard(
-          entries: [..._page.entries, ...next.entries],
-          hasMore: next.hasMore,
+          entries: [..._page.entries, ...fresh],
+          hasMore: next.hasMore && fresh.isNotEmpty,
         );
         _loadingMore = false;
       });
@@ -254,7 +361,7 @@ class _RankPageState extends State<RankPage> {
         scrolledUnderElevation: 0,
         leading: const HomeBackButton(),
         title: Text(
-          '排行榜',
+          widget.recommendedOnly ? '推荐榜' : '排行榜',
           style: TextStyle(
             color: palette.ink,
             fontSize: 16,
@@ -268,7 +375,15 @@ class _RankPageState extends State<RankPage> {
           constraints: const BoxConstraints(maxWidth: 840),
           child: Column(
             children: [
-              if (_catalog.tabs.isNotEmpty)
+              if (widget.recommendedOnly && _catalog.tabs.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+                  child: Text(
+                    _notice ?? '来自番茄书城 · 按榜单原顺序展示',
+                    style: TextStyle(color: palette.muted, fontSize: 12),
+                  ),
+                ),
+              if (!widget.recommendedOnly && _catalog.tabs.isNotEmpty)
                 RankBoardTabs(
                   tabs: _catalog.tabs,
                   selectedIndex: _rankIndex,
@@ -329,16 +444,19 @@ class _RankPageState extends State<RankPage> {
         key: const Key('rank_empty'),
         icon: LucideIcons.trophy,
         title: '该榜单暂无内容',
-        message: '换个榜单或分类看看',
+        message: widget.recommendedOnly ? '换个分类或稍后再试' : '换个榜单或分类看看',
         actionLabel: '刷新',
-        onAction: () => unawaited(_loadFirst(++_generation)),
+        onAction: () => unawaited(widget.recommendedOnly
+            ? _bootstrap()
+            : _loadFirst(++_generation)),
       );
     }
     final hasFooter = _loadingMore || _loadMoreError != null || !_page.hasMore;
-    return NotificationListener<ScrollNotification>(
+    final list = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         final metrics = notification.metrics;
         if (metrics.axis == Axis.vertical &&
+            (!widget.recommendedOnly || metrics.pixels > 0) &&
             metrics.pixels >= metrics.maxScrollExtent - 400) {
           unawaited(_loadMore());
         }
@@ -346,6 +464,9 @@ class _RankPageState extends State<RankPage> {
       },
       child: ListView.builder(
         key: const Key('rank_list'),
+        physics: widget.recommendedOnly
+            ? const AlwaysScrollableScrollPhysics()
+            : null,
         padding: EdgeInsets.fromLTRB(
           homeGutter,
           4,
@@ -364,6 +485,12 @@ class _RankPageState extends State<RankPage> {
           );
         },
       ),
+    );
+    if (!widget.recommendedOnly) return list;
+    return RefreshIndicator(
+      color: HomePalette.of(context).accentText,
+      onRefresh: _refreshRecommendations,
+      child: list,
     );
   }
 
@@ -462,6 +589,15 @@ class _RankRow extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: palette.muted, fontSize: 11.5),
+                    ),
+                  ],
+                  if (entry.tags.isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    Text(
+                      entry.tags.join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: palette.accentText, fontSize: 12),
                     ),
                   ],
                   if (entry.abstract.isNotEmpty) ...[

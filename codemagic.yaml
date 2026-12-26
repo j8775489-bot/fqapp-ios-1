@@ -2,7 +2,7 @@
 # No signing credentials or publishing integrations required.
 workflows:
   fqapp-ios-unsigned:
-    name: FQApp Home 208 - unsigned IPA (M2)
+    name: FQApp Rank 209 - unsigned IPA (M2)
     instance_type: mac_mini_m2
     max_build_duration: 40
     environment:
@@ -76,7 +76,7 @@ workflows:
       - name: Build iOS release without code signing
         script: |
           set -euo pipefail
-          flutter build ios --release --no-codesign --build-number=208
+          flutter build ios --release --no-codesign --build-number=209
       - name: Package and verify unsigned IPA
         script: |
           set -euo pipefail
@@ -86,12 +86,12 @@ workflows:
           ditto "$APP" build/ios/pack/Payload/Runner.app
           (
             cd build/ios/pack
-            zip -qry "$CM_BUILD_DIR/build/ios/ipa/fqapp_home_b208_unsigned.ipa" Payload
+            zip -qry "$CM_BUILD_DIR/build/ios/ipa/fqapp_rank_b209_unsigned.ipa" Payload
           )
           cd "$CM_BUILD_DIR/build/ios/ipa"
-          shasum -a 256 fqapp_home_b208_unsigned.ipa > fqapp_home_b208_unsigned.ipa.sha256
-          unzip -tq fqapp_home_b208_unsigned.ipa
-          cat fqapp_home_b208_unsigned.ipa.sha256
+          shasum -a 256 fqapp_rank_b209_unsigned.ipa > fqapp_rank_b209_unsigned.ipa.sha256
+          unzip -tq fqapp_rank_b209_unsigned.ipa
+          cat fqapp_rank_b209_unsigned.ipa.sha256
     artifacts:
       - build/ios/ipa/*.ipa
       - build/ios/ipa/*.sha256
